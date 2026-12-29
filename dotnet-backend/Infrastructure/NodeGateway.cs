@@ -137,6 +137,9 @@ public sealed class NodeGateway(Db db, ILogger<NodeGateway> logger, TelegramNoti
         }
     }
 
+    public bool IsNodeOnline(long nodeId) =>
+        _nodes.TryGetValue(nodeId, out var session) && session.Socket.State == WebSocketState.Open;
+
     public async Task<NodeResponse> SendAsync(long nodeId, string type, object data, CancellationToken cancellationToken = default)
     {
         if (!_nodes.TryGetValue(nodeId, out var session) || session.Socket.State != WebSocketState.Open)

@@ -11,14 +11,14 @@ public static class Domain
     public static long Now() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     public static string NewSecret() => Guid.NewGuid().ToString("N");
 
-    public static object Node(IReadOnlyDictionary<string, object?> row, bool includeSecret = false) => new
+    public static object Node(IReadOnlyDictionary<string, object?> row, bool includeSecret = false, int? status = null) => new
     {
         id = DbValue.Long(row, "id"), name = DbValue.String(row, "name"), ip = DbValue.String(row, "ip"),
         serverIp = DbValue.String(row, "server_ip"), version = DbValue.String(row, "version"),
         portRange = DbValue.String(row, "port_range") is { Length: > 0 } configuredRange ? configuredRange : DbValue.Int(row, "port_sta") > 0 && DbValue.Int(row, "port_end") > 0 ? string.Concat(DbValue.Int(row, "port_sta"), "-", DbValue.Int(row, "port_end")) : "",
         portSta = DbValue.Int(row, "port_sta"), portEnd = DbValue.Int(row, "port_end"),
         http = DbValue.Int(row, "http"), tls = DbValue.Int(row, "tls"), socks = DbValue.Int(row, "socks"),
-        status = DbValue.Int(row, "status"), secret = includeSecret ? DbValue.String(row, "secret") : null,
+        status = status ?? DbValue.Int(row, "status"), secret = includeSecret ? DbValue.String(row, "secret") : null,
         createdTime = DbValue.Long(row, "created_time"), updatedTime = DbValue.Long(row, "updated_time")
     };
 

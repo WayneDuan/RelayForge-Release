@@ -555,6 +555,11 @@ function Workspace() {
   };
 
   const logout = () => { safeLogout(); navigate("/", { replace: true }); };
+  const openTunnelCreator = async () => {
+    setCreator("tunnels");
+    const response = await getNodeList();
+    if (response.code === 0) setNodes(response.data || []);
+  };
   const createResource = async (kind: Exclude<Creator, null>, values: Record<string, string>) => {
     if (!isAdmin) return false;
     const numericKeys = ["inNodeId", "outNodeId", "tunnelId", "xuiInboundId", "inPort", "outPort", "type", "flowType", "flowLimitGb", "flow", "trafficRatio", "speedLimitKbps"];
@@ -685,7 +690,7 @@ function Workspace() {
           {activeView === "dashboard" && <DashboardView isAdmin={isAdmin} nodes={nodes} tunnels={tunnels} forwards={forwards} users={users} onlineNodes={onlineNodes} activeForwards={activeForwards} totalUp={totalUp} totalDown={totalDown} activity={activity} onNavigate={openView} onCreate={isAdmin ? setCreator : undefined} onToggle={toggleForward} onDiagnose={diagnose} onEdit={isAdmin ? setSelectedForward : undefined} />}
           {activeView === "forwards" && <ForwardsView readOnly={!isAdmin} forwards={filteredForwards} query={query} setQuery={setQuery} onCreate={isAdmin ? () => setCreator("forwards") : undefined} onImport={isAdmin ? () => setImportingForwards(true) : undefined} onToggle={toggleForward} onDiagnose={diagnose} onDelete={isAdmin ? removeForward : undefined} onEdit={isAdmin ? setSelectedForward : undefined} onRefresh={() => void loadData()} />}
           {activeView === "nodes" && isAdmin && <NodesView nodes={nodes} tunnels={tunnels} forwards={forwards} nodeStats={nodeStats} onCreate={() => setCreator("nodes")} onEdit={setSelectedNode} onDelete={removeNode} onRefresh={refreshNode} onInstall={installNode} onReload={() => void loadData()} />}
-          {activeView === "tunnels" && <TunnelsView readOnly={!isAdmin} tunnels={tunnels} forwards={forwards} nodes={nodes} onCreate={() => setCreator("tunnels")} onManage={setSelectedTunnel} onDiagnose={inspectTunnel} onDelete={removeTunnel} />}
+          {activeView === "tunnels" && <TunnelsView readOnly={!isAdmin} tunnels={tunnels} forwards={forwards} nodes={nodes} onCreate={openTunnelCreator} onManage={setSelectedTunnel} onDiagnose={inspectTunnel} onDelete={removeTunnel} />}
           {activeView === "users" && isAdmin && <UsersView users={users} onChanged={() => void loadData(true)} />}
           {activeView === "xui" && isAdmin && <XuiView onChanged={() => void loadData(true)} />}
           {activeView === "settings" && isAdmin && <SettingsView />}
@@ -874,7 +879,7 @@ function DiagnosticDrawer({ diagnostic, onClose }: { diagnostic: DiagnosticState
 function CreateModal({ kind, nodes, tunnels, xuiInbounds, onClose, onSubmit }: { kind: Exclude<Creator, null>; nodes: ApiItem[]; tunnels: ApiItem[]; xuiInbounds: ApiItem[]; onClose: () => void; onSubmit: (kind: Exclude<Creator, null>, values: Record<string, string>) => Promise<boolean> }) {
   const [values, setValues] = useState<Record<string, string>>(
     kind === "nodes" ? { name: "", serverIp: "", ip: "", portRange: "" } :
-      kind === "tunnels" ? { name: "", inNodeId: String(nodes[0]?.id || ""), outNodeId: String(nodes[1]?.id || nodes[0]?.id || ""), type: "2", protocol: "tls", flowType: "2", flowLimitGb: "0", trafficRatio: "1", speedLimitKbps: "0" } :
+      kind === "tunnels" ? { name: "", inNodeId: "", outNodeId: "", type: "2", protocol: "tls", flowType: "2", flowLimitGb: "0", trafficRatio: "1", speedLimitKbps: "0" } :
         { name: "", tunnelId: String(tunnels[0]?.id || ""), xuiInboundId: "", remoteAddr: "", inPort: "", outPort: "", autoAssignPort: "false", flow: "0", strategy: "fifo" },
   );
   const title = kind === "nodes" ? "接入节点" : kind === "tunnels" ? "创建隧道" : "新建转发";
@@ -898,9 +903,30 @@ function CreateModal({ kind, nodes, tunnels, xuiInbounds, onClose, onSubmit }: {
     crypto.getRandomValues(bytes);
     update("anyTlsPassword", Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(""));
   };
-  const submit = async (event: FormEvent) => { event.preventDefault(); await onSubmit(kind, values); };
-  const field = (key: string, label: string, placeholder: string, type = "text", required = true) => <label className="modal-field">{label}<input required={required} value={values[key] || ""} onChange={(event) => update(key, event.target.value)} type={type} placeholder={placeholder} /></label>;
   const tunnelProtocol = kind === "tunnels" && (values.type === "2" || values.type === "3");
+  const isOnline = (node?: ApiItem) => Number(node?.status) === 1;
+  const inNode = nodes.find((node) => String(node.id) === values.inNodeId);
+  const outNode = nodes.find((node) => String(node.id) === values.outNodeId);
+  const canCreate = kind !== "tunnels" || (isOnline(inNode) && (!tunnelProtocol || isOnline(outNode)));
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (canCreate) await onSubmit(kind, values);
+  };
+  const field = (key: string, label: string, placeholder: string, type = "text", required = true) => <label className="modal-field">{label}<input required={required} value={values[key] || ""} onChange={(event) => update(key, event.target.value)} type={type} placeholder={placeholder} /></label>;
+  const nodeField = (key: "inNodeId" | "outNodeId", label: string, selected?: ApiItem) => (
+    <label className="modal-field">
+      {label}
+      <select required value={selected ? String(selected.id) : ""} onChange={(event) => update(key, event.target.value)}>
+        <option value="" disabled>请选择在线节点</option>
+        {nodes.map((node) => (
+          <option key={node.id} value={node.id} disabled={!isOnline(node)}>
+            {isOnline(node) ? "在线" : "离线"} · {node.name || `Node-${node.id}`}
+          </option>
+        ))}
+      </select>
+      {selected && !isOnline(selected) && <small className="field-help danger-text">所选节点已离线，请重新选择。</small>}
+    </label>
+  );
   const automaticallyAssignPort = values.autoAssignPort === "true";
   const selectedForwardTunnel = kind === "forwards" ? tunnels.find((tunnel) => String(tunnel.id) === values.tunnelId) : undefined;
   const requiresRelayPort = Number(selectedForwardTunnel?.type) === 2 || Number(selectedForwardTunnel?.type) === 3;
@@ -910,9 +936,15 @@ function CreateModal({ kind, nodes, tunnels, xuiInbounds, onClose, onSubmit }: {
   const relayPortLabel = "中继内部端口";
   return <Modal title={title} onClose={onClose}><div className="modal-head"><div><span className="eyebrow">NEW CONFIGURATION</span><h3>{title}</h3></div><button className="icon-button" type="button" onClick={onClose} title="关闭"><X size={17} /></button></div><form onSubmit={submit} className="modal-form">
     {kind === "nodes" && <>{field("name", "节点名称", "例如：HK Relay 01")}{field("serverIp", "节点公网地址（可选）", "例如：203.0.113.10", "text", false)}<small className="field-help">节点需要对外提供转发入口时填写。无公网节点可留空，并作为反向中继的出口节点。</small>{field("ip", "节点内网地址", "可选，例如：192.168.1.10", "text", false)}{field("portRange", "自动分配端口池（可选）", "例如：50000-65535,5000", "text", false)}<small className="field-help">手动创建转发时无需填写。启用“自动分配”或使用中继隧道时需要设置；支持单个端口、连续范围和逗号组合。</small></>}
-    {kind === "tunnels" && <>{field("name", "隧道名称", "例如：HK → Tokyo")}{<div className="modal-columns"><label className="modal-field">{reverseTunnelSetup ? "公网入口节点" : "入口节点"}<select required value={values.inNodeId} onChange={(event) => update("inNodeId", event.target.value)}>{nodes.map((node) => <option value={node.id} key={node.id}>{node.name || `Node-${node.id}`}</option>)}</select></label><label className="modal-field">{reverseTunnelSetup ? "内网 Windows 节点" : "出口节点"}<select required value={values.outNodeId} onChange={(event) => update("outNodeId", event.target.value)}>{nodes.map((node) => <option value={node.id} key={node.id}>{node.name || `Node-${node.id}`}</option>)}</select></label></div>}<div className="modal-columns"><label className="modal-field">类型<select value={values.type} onChange={(event) => update("type", event.target.value)}><option value="1">直连出口</option><option value="2">中继隧道</option><option value="3">内网反向中继</option></select><small className="field-help">{reverseTunnelSetup ? "公网入口节点负责监听映射端口；内网 Windows 节点仅向外主动连接，无需公网 IP。" : "入口节点必须公网可达；出口节点可在内网，只需主动连接入口节点。"}</small></label><label className="modal-field">协议<select value={values.protocol} onChange={(event) => update("protocol", event.target.value)} disabled={!tunnelProtocol}><option value="tls">TLS</option><option value="tcp">TCP</option>{tunnelProtocol && <option value="anytls">AnyTLS</option>}</select></label></div><div className="modal-columns"><label className="modal-field">流量记录类型<select value={values.flowType} onChange={(event) => update("flowType", event.target.value)}><option value="1">单向记录（仅入口到目标）</option><option value="2">双向记录（入口与返回合计）</option></select></label>{field("flowLimitGb", "隧道流量上限（GB，0不限）", "0", "number")}</div><div className="modal-columns">{field("trafficRatio", "流量统计倍率", "1", "number")}{field("speedLimitKbps", "转发限速（KB/s，0不限）", "0", "number")}</div>{values.protocol === "anytls" && <label className="modal-field">AnyTLS 密码<div className="modal-input-action"><input required value={values.anyTlsPassword || ""} onChange={(event) => update("anyTlsPassword", event.target.value)} type="password" placeholder="请输入中继加密密码" /><button className="mini-button" type="button" title="生成随机密码" onClick={generateAnyTlsPassword}><RefreshCw size={14} /></button></div></label>}</>}
+    {kind === "tunnels" && <>{field("name", "隧道名称", "例如：HK → Tokyo")}
+      <div className="modal-columns">
+        {nodeField("inNodeId", reverseTunnelSetup ? "公网入口节点" : "入口节点", inNode)}
+        {tunnelProtocol && nodeField("outNodeId", reverseTunnelSetup ? "内网 Windows 节点" : "出口节点", outNode)}
+      </div>
+      {!nodes.some(isOnline) && <small className="field-help" role="status">当前没有在线节点，节点上线后才能创建隧道。</small>}
+      <div className="modal-columns"><label className="modal-field">类型<select value={values.type} onChange={(event) => update("type", event.target.value)}><option value="1">直连出口</option><option value="2">中继隧道</option><option value="3">内网反向中继</option></select><small className="field-help">{reverseTunnelSetup ? "公网入口节点负责监听映射端口；内网 Windows 节点仅向外主动连接，无需公网 IP。" : "入口节点必须公网可达；出口节点可在内网，只需主动连接入口节点。"}</small></label><label className="modal-field">协议<select value={values.protocol} onChange={(event) => update("protocol", event.target.value)} disabled={!tunnelProtocol}><option value="tls">TLS</option><option value="tcp">TCP</option>{tunnelProtocol && <option value="anytls">AnyTLS</option>}</select></label></div><div className="modal-columns"><label className="modal-field">流量记录类型<select value={values.flowType} onChange={(event) => update("flowType", event.target.value)}><option value="1">单向记录（仅入口到目标）</option><option value="2">双向记录（入口与返回合计）</option></select></label>{field("flowLimitGb", "隧道流量上限（GB，0不限）", "0", "number")}</div><div className="modal-columns">{field("trafficRatio", "流量统计倍率", "1", "number")}{field("speedLimitKbps", "转发限速（KB/s，0不限）", "0", "number")}</div>{values.protocol === "anytls" && <label className="modal-field">AnyTLS 密码<div className="modal-input-action"><input required value={values.anyTlsPassword || ""} onChange={(event) => update("anyTlsPassword", event.target.value)} type="password" placeholder="请输入中继加密密码" /><button className="mini-button" type="button" title="生成随机密码" onClick={generateAnyTlsPassword}><RefreshCw size={14} /></button></div></label>}</>}
     {kind === "forwards" && <>{field("name", "服务名称", "例如：Private API")}{<label className="modal-field">关联隧道<select required value={values.tunnelId} onChange={(event) => update("tunnelId", event.target.value)}>{tunnels.map((tunnel) => <option value={tunnel.id} key={tunnel.id}>{tunnel.name || `Tunnel-${tunnel.id}`}</option>)}</select></label>}{xuiInbounds.length > 0 && <label className="modal-field">3x-ui 入站（可选）<select value={values.xuiInboundId || ""} onChange={(event) => update("xuiInboundId", event.target.value)}><option value="">手动填写目标地址</option>{xuiInbounds.filter((inbound) => inbound.enabled).map((inbound) => <option value={inbound.id} key={inbound.id}>{inbound.connectionName} · {inbound.name} · {inbound.remoteAddr}</option>)}</select><small className="field-help">选择后自动使用同步到的入站地址和端口。</small></label>}<label className="modal-field">目标地址<input required value={values.remoteAddr || ""} onChange={(event) => update("remoteAddr", event.target.value)} placeholder="IPv4：10.0.0.5:443；IPv6：[2001:db8::5]:443" /><small className="field-help">选择 3x-ui 入站后会自动填充，也可以手动填写多个目标。</small></label><label className="modal-field">选择策略<select value={values.strategy} onChange={(event) => update("strategy", event.target.value)}><option value="fifo">故障切换：优先第一个目标</option><option value="round">轮询：依次分配目标</option><option value="random">随机：随机选择目标</option><option value="hash">固定来源：同一来源尽量保持同一目标</option></select></label><div className="modal-columns">{automaticallyAssignPort ? <div className="modal-field"><span>{localPortLabel}</span><strong className="form-readonly">自动分配</strong></div> : field("inPort", localPortLabel, "例如：50001", "number")}{field("flow", "流量上限（GB，0不限）", "0", "number")}</div>{requiresRelayPort && !reverseRelay && <label className="modal-field">{relayPortLabel}（可选）<input value={values.outPort || ""} onChange={(event) => update("outPort", event.target.value)} type="number" min="1" max="65535" placeholder="例如：50001" /><small className="field-help">双节点中继留空时会复用手动填写的入口端口。</small></label>}<label className="setting-toggle"><input type="checkbox" checked={automaticallyAssignPort} onChange={(event) => { update("autoAssignPort", String(event.target.checked)); if (event.target.checked) update("inPort", ""); }} /><span><strong>自动分配{reverseRelay ? "公网映射" : "入口"}端口</strong><small>从对应节点的自动分配端口池选择未占用端口。</small></span></label></>}
-    <div className="modal-actions"><button className="button button-quiet" type="button" onClick={onClose}>取消</button><button className="button button-primary" type="submit"><Check size={15} /> 创建配置</button></div>
+    <div className="modal-actions"><button className="button button-quiet" type="button" onClick={onClose}>取消</button><button className="button button-primary" type="submit" disabled={!canCreate}><Check size={15} /> 创建配置</button></div>
   </form></Modal>;
 }
 

@@ -3,7 +3,7 @@ name: Continuous Integration
 on:
   pull_request:
   push:
-    branches: [main, beta]
+    branches: [main]
 
 permissions:
   contents: read

@@ -207,11 +207,11 @@ app.MapPost("/api/v1/user/package", async (HttpContext context, Db db, Cancellat
     return Api.Ok(new { userInfo = Domain.User(userRows[0]), tunnelPermissions = tunnelRows.Select(Domain.UserTunnel).ToList(), forwards = forwardRows.Select(Domain.Forward).ToList(), statisticsFlows = flowRows });
 });
 
-app.MapPost("/api/v1/node/list", async (HttpContext context, Db db, CancellationToken ct) =>
+app.MapPost("/api/v1/node/list", async (HttpContext context, Db db, NodeGateway gateway, CancellationToken ct) =>
 {
     if (!RequireAdmin(context, app.Services, out var error)) return error!;
     var rows = await db.QueryAsync("SELECT * FROM `node` ORDER BY id DESC", cancellationToken: ct);
-    return Api.Ok(rows.Select(row => Domain.Node(row)).ToList());
+    return Api.Ok(rows.Select(row => Domain.Node(row, status: gateway.IsNodeOnline(DbValue.Long(row, "id")) ? 1 : 0)).ToList());
 });
 
 app.MapPost("/api/v1/node/create", async (NodeRequest request, HttpContext context, Db db, CancellationToken ct) =>
@@ -283,12 +283,12 @@ app.MapPost("/api/v1/node/install", async (NodeInstallRequest request, HttpConte
         "grep -E '^[[:xdigit:]]{64} [ *]install[.]sh$' checksums.txt | sha256sum -c - && " +
         $"RELAYFORGE_RELEASE_BASE_URL=\"$u\" bash install.sh -a {ShellQuote(panelAddress)} -s {secret})");
 });
-app.MapPost("/api/v1/node/check-status", async (JsonElement request, HttpContext context, Db db, CancellationToken ct) =>
+app.MapPost("/api/v1/node/check-status", async (JsonElement request, HttpContext context, Db db, NodeGateway gateway, CancellationToken ct) =>
 {
     if (!RequireAdmin(context, app.Services, out var error)) return error!;
     var hasId = request.TryGetProperty("nodeId", out var nodeId);
     var rows = await db.QueryAsync(hasId ? "SELECT * FROM `node` WHERE id=@id" : "SELECT * FROM `node` ORDER BY id DESC", hasId ? Domain.Params(("id", nodeId.GetInt64())) : null, ct);
-    return Api.Ok(rows.Select(row => Domain.Node(row)).ToList());
+    return Api.Ok(rows.Select(row => Domain.Node(row, status: gateway.IsNodeOnline(DbValue.Long(row, "id")) ? 1 : 0)).ToList());
 });
 
 app.MapPost("/api/v1/xui/list", async (HttpContext context, CancellationToken ct) =>
@@ -326,7 +326,7 @@ app.MapPost("/api/v1/tunnel/list", async (HttpContext context, Db db, Cancellati
     return Api.Ok(rows.Select(Domain.Tunnel).ToList());
 });
 
-app.MapPost("/api/v1/tunnel/create", async (TunnelRequest request, HttpContext context, Db db, CancellationToken ct) =>
+app.MapPost("/api/v1/tunnel/create", async (TunnelRequest request, HttpContext context, Db db, NodeGateway gateway, CancellationToken ct) =>
 {
     if (!RequireAdmin(context, app.Services, out var error)) return error!;
     if (request.Type is not (1 or 2 or 3) || request.FlowType is not (1 or 2) || request.FlowLimitGb < 0) return Api.Error("invalid tunnel settings");
@@ -340,6 +340,8 @@ app.MapPost("/api/v1/tunnel/create", async (TunnelRequest request, HttpContext c
     var protocol = request.Type is 2 or 3 ? (request.Protocol ?? "tls").Trim().ToLowerInvariant() : "tls";
     if (protocol is not ("tls" or "tcp" or "anytls" or "quic")) return Api.Error("unsupported tunnel protocol");
     if (protocol == "anytls" && string.IsNullOrWhiteSpace(request.AnyTlsPassword)) return Api.Error("anytls password is required");
+    if (!gateway.IsNodeOnline(request.InNodeId)) return Api.Error("入口节点已离线，请选择在线节点");
+    if (outId != request.InNodeId && !gateway.IsNodeOnline(outId.Value)) return Api.Error("出口节点已离线，请选择在线节点");
     var now = Domain.Now();
     await db.ExecuteAsync("INSERT INTO tunnel (name,traffic_ratio,speed_limit_kbps,in_node_id,in_ip,out_node_id,out_ip,type,protocol,anytls_password,flow,flow_limit_gb,tcp_listen_addr,udp_listen_addr,interface_name,created_time,updated_time,status) VALUES (@name,@ratio,@speed,@in,@inip,@out,@outip,@type,@protocol,@anytlsPassword,@flowType,@flowLimitGb,@tcp,@udp,@iface,@now,@now,1)", Domain.Params(("name", request.Name?.Trim()), ("ratio", request.TrafficRatio ?? 1m), ("speed", Math.Max(0, request.SpeedLimitKbps ?? 0)), ("in", request.InNodeId), ("inip", DbValue.String(inRows[0], "ip")), ("out", outId), ("outip", DbValue.String(outRows[0], "server_ip")), ("type", request.Type), ("protocol", protocol), ("anytlsPassword", protocol == "anytls" ? request.AnyTlsPassword!.Trim() : null), ("flowType", request.FlowType), ("flowLimitGb", request.FlowLimitGb), ("tcp", request.TcpListenAddr ?? "[::]"), ("udp", request.UdpListenAddr ?? "[::]"), ("iface", request.InterfaceName), ("now", now)), ct);
     return Api.Ok(null, "tunnel created");
