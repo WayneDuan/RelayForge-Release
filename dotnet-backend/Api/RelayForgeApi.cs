@@ -274,7 +274,14 @@ app.MapPost("/api/v1/node/install", async (NodeInstallRequest request, HttpConte
         var checksumsPath = "$checksumsPath = Join-Path $env:TEMP 'relayforge-agent-checksums.txt'";
         return Api.Ok($"{scriptPath}; {checksumsPath}; Invoke-WebRequest -UseBasicParsing -Uri {PowerShellQuote(MirrorReleaseUrl(windowsScript, releaseMirror))} -OutFile $scriptPath; Invoke-WebRequest -UseBasicParsing -Uri {PowerShellQuote(mirroredChecksums)} -OutFile $checksumsPath; $checksumLine = (Select-String -LiteralPath $checksumsPath -Pattern '  install-windows\\.ps1$' | Select-Object -First 1).Line; if ([string]::IsNullOrWhiteSpace($checksumLine)) {{ throw 'The install script checksum is missing.' }}; $expectedHash = ($checksumLine -split '\\s+')[0].ToUpperInvariant(); $actualHash = (Get-FileHash -LiteralPath $scriptPath -Algorithm SHA256).Hash.ToUpperInvariant(); if ($actualHash -ne $expectedHash) {{ throw 'The install script checksum does not match.' }}; & $scriptPath -PanelAddress {PowerShellQuote(panelAddress)} -Secret {PowerShellQuote(DbValue.String(rows[0], "secret"))} -ReleaseBaseUrl {PowerShellQuote(mirroredReleaseBase)}");
     }
-    return Api.Ok($"curl --fail --location --proto '=https' --tlsv1.2 {ShellQuote(mirroredScript)} -o ./install.sh && curl --fail --location --proto '=https' --tlsv1.2 {ShellQuote(mirroredChecksums)} -o ./checksums.txt && grep '  install.sh$' ./checksums.txt | sha256sum -c - && chmod +x ./install.sh && RELAYFORGE_RELEASE_BASE_URL={ShellQuote(mirroredReleaseBase)} ./install.sh -a {ShellQuote(panelAddress)} -s {ShellQuote(DbValue.String(rows[0], "secret"))}");
+    mirroredReleaseBase = mirroredReleaseBase.TrimEnd('/');
+    var scriptUrl = InstallAssetArgument(mirroredScript, mirroredReleaseBase, "install.sh");
+    var checksumsUrl = InstallAssetArgument(mirroredChecksums, mirroredReleaseBase, "checksums.txt");
+    var secret = ShellQuote(DbValue.String(rows[0], "secret"));
+    return Api.Ok($"(u={ShellQuote(mirroredReleaseBase)}; " +
+        $"curl -fsSL --fail-early --proto '=https' --tlsv1.2 -o install.sh {scriptUrl} -o checksums.txt {checksumsUrl} && " +
+        "grep -E '^[[:xdigit:]]{64} [ *]install[.]sh$' checksums.txt | sha256sum -c - && " +
+        $"RELAYFORGE_RELEASE_BASE_URL=\"$u\" bash install.sh -a {ShellQuote(panelAddress)} -s {secret})");
 });
 app.MapPost("/api/v1/node/check-status", async (JsonElement request, HttpContext context, Db db, CancellationToken ct) =>
 {
@@ -723,6 +730,8 @@ static string? BuildPanelAddress(HttpContext context, string? configuredHost, st
 }
 
 static string ShellQuote(string value) => $"'{value.Replace("'", "'\"'\"'")}'";
+static string InstallAssetArgument(string url, string releaseBase, string fileName) =>
+    url == $"{releaseBase}/{fileName}" ? $"\"$u/{fileName}\"" : ShellQuote(url);
 static string PowerShellQuote(string value) => $"'{value.Replace("'", "''")}'";
 static bool IsHttpsUrl(string value) => Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps && !string.IsNullOrWhiteSpace(uri.Host);
 static string MirrorReleaseUrl(string url, string? mirror) => string.IsNullOrWhiteSpace(mirror) ? url : $"{mirror.TrimEnd('/')}/{url}";
