@@ -1,3 +1,4 @@
+import * as Select from "@radix-ui/react-select";
 import { Fragment, useEffect, useMemo, useState, type FormEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
@@ -5,6 +6,7 @@ import {
   ArrowDownToLine,
   ArrowUpFromLine,
   Check,
+  ChevronDown,
   ChevronRight,
   CircleHelp,
   Gauge,
@@ -28,6 +30,7 @@ import {
   Zap,
 } from "@/components/ui-icons";
 import toast from "react-hot-toast";
+import DashboardCharts from "@/components/DashboardCharts";
 import { Modal } from "@/components/Modal";
 
 import {
@@ -61,12 +64,7 @@ import SettingsView from "@/pages/SettingsView";
 import UsersView from "@/pages/UsersView";
 import XuiView from "@/pages/XuiView";
 import type { ApiItem, Creator, View } from "@/types/app";
-
-type NodeStats = {
-  cpu?: number;
-  memory?: number;
-  updatedAt: number;
-};
+import { appendResourceSample, readUsage, type NodeStats } from "@/utils/nodeTelemetry";
 
 type DiagnosticTarget = {
   label?: string;
@@ -433,7 +431,14 @@ function Workspace() {
           }
           if (message.type === "info") {
             const raw = typeof message.data === "string" ? JSON.parse(message.data) : message.data;
-            setNodeStats((current) => ({ ...current, [nodeId]: { cpu: Number(raw.cpu_usage ?? raw.cpu ?? 0), memory: Number(raw.memory_usage ?? raw.memory ?? 0), updatedAt: Date.now() } }));
+            const cpu = readUsage(raw?.cpu_usage ?? raw?.cpu);
+            const memory = readUsage(raw?.memory_usage ?? raw?.memory);
+            if (cpu === null && memory === null) return;
+            const sample = { at: Date.now(), cpu, memory };
+            setNodeStats((current) => ({
+              ...current,
+              [nodeId]: { cpu, memory, history: appendResourceSample(current[nodeId]?.history ?? [], sample) },
+            }));
           }
         } catch { /* ignore malformed telemetry */ }
       };
@@ -687,7 +692,7 @@ function Workspace() {
 
         <div className="workspace-tabs" role="tablist" aria-label="已打开模块">{openTabs.map((tab) => { const item = navItems.find((navItem) => navItem.path === tab)!; const Icon = item.icon; return <button key={tab} type="button" role="tab" aria-selected={tab === activeView} className={tab === activeView ? "workspace-tab active" : "workspace-tab"} onClick={() => openView(tab)}><Icon size={15} /><strong>{item.label}</strong><span className="tab-close" role="button" aria-label={`关闭${item.label}`} onClick={(event) => { event.stopPropagation(); closeTab(tab); }}><X size={13} /></span></button>; })}</div>
         <div className="content-area">
-          {activeView === "dashboard" && <DashboardView isAdmin={isAdmin} nodes={nodes} tunnels={tunnels} forwards={forwards} users={users} onlineNodes={onlineNodes} activeForwards={activeForwards} totalUp={totalUp} totalDown={totalDown} activity={activity} onNavigate={openView} onCreate={isAdmin ? setCreator : undefined} onToggle={toggleForward} onDiagnose={diagnose} onEdit={isAdmin ? setSelectedForward : undefined} />}
+          {activeView === "dashboard" && <DashboardView isAdmin={isAdmin} nodes={nodes} tunnels={tunnels} forwards={forwards} users={users} nodeStats={nodeStats} onlineNodes={onlineNodes} activeForwards={activeForwards} totalUp={totalUp} totalDown={totalDown} activity={activity} onNavigate={openView} onCreate={isAdmin ? setCreator : undefined} onToggle={toggleForward} onDiagnose={diagnose} onEdit={isAdmin ? setSelectedForward : undefined} />}
           {activeView === "forwards" && <ForwardsView readOnly={!isAdmin} forwards={filteredForwards} query={query} setQuery={setQuery} onCreate={isAdmin ? () => setCreator("forwards") : undefined} onImport={isAdmin ? () => setImportingForwards(true) : undefined} onToggle={toggleForward} onDiagnose={diagnose} onDelete={isAdmin ? removeForward : undefined} onEdit={isAdmin ? setSelectedForward : undefined} onRefresh={() => void loadData()} />}
           {activeView === "nodes" && isAdmin && <NodesView nodes={nodes} tunnels={tunnels} forwards={forwards} nodeStats={nodeStats} onCreate={() => setCreator("nodes")} onEdit={setSelectedNode} onDelete={removeNode} onRefresh={refreshNode} onInstall={installNode} onReload={() => void loadData()} />}
           {activeView === "tunnels" && <TunnelsView readOnly={!isAdmin} tunnels={tunnels} forwards={forwards} nodes={nodes} onCreate={openTunnelCreator} onManage={setSelectedTunnel} onDiagnose={inspectTunnel} onDelete={removeTunnel} />}
@@ -706,7 +711,7 @@ function Workspace() {
   );
 }
 
-function DashboardView({ isAdmin, nodes, tunnels, forwards, users, onlineNodes, activeForwards, totalUp, totalDown, activity, onNavigate, onCreate, onToggle, onDiagnose, onEdit }: any) {
+function DashboardView({ isAdmin, nodes, tunnels, forwards, users, nodeStats, onlineNodes, activeForwards, totalUp, totalDown, activity, onNavigate, onCreate, onToggle, onDiagnose, onEdit }: any) {
   const totalTraffic = totalUp + totalDown;
   const rankedForwards = [...forwards].sort((a, b) => trafficUsage(b) - trafficUsage(a)).slice(0, 4);
   const rankedNodes = nodes.map((node: ApiItem) => ({ node, summary: nodeTrafficSummary(Number(node.id), tunnels, forwards) })).sort((a: any, b: any) => b.summary.total - a.summary.total).slice(0, 4);
@@ -718,6 +723,7 @@ function DashboardView({ isAdmin, nodes, tunnels, forwards, users, onlineNodes, 
       <div className="metric-card"><span className="metric-icon amber"><SlidersHorizontal size={21} /></span><div><span>隧道链路</span><strong>{tunnels.length}</strong><small>已配置隧道</small></div></div>
       <div className="metric-card"><span className="metric-icon coral"><ArrowDownToLine size={21} /></span><div><span>累计流量</span><strong>{formatBytes(totalTraffic)}</strong><small>上行与下行合计</small></div></div>
     </section>
+    <DashboardCharts isAdmin={isAdmin} nodes={nodes} tunnels={tunnels} forwards={forwards} nodeStats={nodeStats} />
     <section className="traffic-report-grid"><div className="panel traffic-report"><div className="report-heading"><div><span>TRAFFIC REPORT</span><h3>累计流量报表</h3></div><button className="text-button" onClick={() => onNavigate("forwards")}>查看全部转发 <ChevronRight size={14} /></button></div><div className="report-total"><strong>{formatBytes(totalTraffic)}</strong><span>当前已计入的累计上下行流量</span></div><div className="traffic-split"><div><div><span><ArrowUpFromLine size={13} /> 上行</span><strong>{formatBytes(totalUp)}</strong></div><i><b style={{ width: `${totalTraffic ? Math.max(2, totalUp / totalTraffic * 100) : 0}%` }} /></i><small>{totalTraffic ? `${(totalUp / totalTraffic * 100).toFixed(1)}%` : "0%"}</small></div><div><div><span><ArrowDownToLine size={13} /> 下行</span><strong>{formatBytes(totalDown)}</strong></div><i><b className="down" style={{ width: `${totalTraffic ? Math.max(2, totalDown / totalTraffic * 100) : 0}%` }} /></i><small>{totalTraffic ? `${(totalDown / totalTraffic * 100).toFixed(1)}%` : "0%"}</small></div></div><div className="report-foot"><span>统计口径：按转发累计值</span><span>{forwards.length} 条服务 · {tunnels.length} 条链路</span></div></div><div className="panel traffic-ranking"><PanelHeading title="节点流量排名" action="节点详情" onClick={() => onNavigate("nodes")} /><div className="ranking-list">{rankedNodes.length ? rankedNodes.map(({ node, summary }: any, index: number) => <div className="ranking-row" key={node.id}><span className="ranking-index">{String(index + 1).padStart(2, "0")}</span><div><strong>{node.name || `Node-${node.id}`}</strong><small>{summary.forwardCount} 条转发承载</small><i><b style={{ width: `${rankedNodes[0]?.summary.total ? Math.max(3, summary.total / rankedNodes[0].summary.total * 100) : 0}%` }} /></i></div><strong>{formatBytes(summary.total)}</strong></div>) : <EmptyState text="暂无节点流量数据" />}</div></div><div className="panel traffic-ranking"><PanelHeading title="转发流量排名" action="服务列表" onClick={() => onNavigate("forwards")} /><div className="ranking-list">{rankedForwards.length ? rankedForwards.map((forward: ApiItem, index: number) => <div className="ranking-row" key={forward.id}><span className="ranking-index">{String(index + 1).padStart(2, "0")}</span><div><strong>{forward.name || "未命名服务"}</strong><small>{forward.tunnelName || "未关联隧道"}</small><i><b className="pink" style={{ width: `${trafficUsage(rankedForwards[0]) ? Math.max(3, trafficUsage(forward) / trafficUsage(rankedForwards[0]) * 100) : 0}%` }} /></i></div><strong>{formatBytes(trafficUsage(forward))}</strong></div>) : <EmptyState text="暂无转发流量数据" />}</div></div></section>
     <section className="dashboard-grid lower-grid"><div className="panel wide-panel"><PanelHeading title="转发服务" action={isAdmin ? "管理服务" : "查看服务"} onClick={() => onNavigate("forwards")} /><div className="table-wrap"><table><thead><tr><th>状态</th><th>服务</th><th>入口</th><th>目标</th><th>流量</th><th>操作</th></tr></thead><tbody>{forwards.length === 0 ? <tr><td colSpan={6}><EmptyState text="还没有转发服务" action={isAdmin ? "创建第一条线路" : undefined} onAction={isAdmin ? () => onCreate("forwards") : undefined} /></td></tr> : forwards.slice(0, 5).map((forward: ApiItem) => <ForwardRow key={forward.id} readOnly={!isAdmin} forward={forward} onToggle={onToggle} onDiagnose={onDiagnose} onEdit={onEdit} />)}</tbody></table></div></div><div className="panel quick-panel"><PanelHeading title={isAdmin ? "从这里开始" : "资源概览"} />{isAdmin && <><button className="quick-action" onClick={() => onCreate("nodes")}><span className="quick-icon teal"><Terminal size={17} /></span><span><strong>接入一个节点</strong><small>获取 Agent 安装命令</small></span><ChevronRight size={16} /></button><button className="quick-action" onClick={() => onCreate("tunnels")}><span className="quick-icon blue"><SlidersHorizontal size={17} /></span><span><strong>组织一条隧道</strong><small>{tunnels.length} 条隧道可用</small></span><ChevronRight size={16} /></button></>}<div className="capacity"><div><span>上行</span><strong>{formatBytes(totalUp)}</strong></div><small>{isAdmin ? (users.length ? `${users.length} 个用户正在使用资源` : "私有部署 · 管理员视图") : "普通用户只能查看已授权资源"}</small></div></div></section>
     <section className="recent-activity"><PanelHeading title="最近操作" /><div className="activity-list">{activity.length === 0 ? <div className="activity-empty"><Activity size={18} /><span>暂无操作记录</span></div> : activity.slice(0, 5).map((item: any, index: number) => <div className="activity-item" key={index}><span className={`activity-icon ${item.tone}`}><Check size={14} /></span><div><strong>{item.title}</strong><small>{item.detail}</small></div><time>{item.time}</time></div>)}</div></section>
@@ -877,6 +883,7 @@ function DiagnosticDrawer({ diagnostic, onClose }: { diagnostic: DiagnosticState
 }
 
 function CreateModal({ kind, nodes, tunnels, xuiInbounds, onClose, onSubmit }: { kind: Exclude<Creator, null>; nodes: ApiItem[]; tunnels: ApiItem[]; xuiInbounds: ApiItem[]; onClose: () => void; onSubmit: (kind: Exclude<Creator, null>, values: Record<string, string>) => Promise<boolean> }) {
+  const [openNodeField, setOpenNodeField] = useState<"inNodeId" | "outNodeId" | null>(null);
   const [values, setValues] = useState<Record<string, string>>(
     kind === "nodes" ? { name: "", serverIp: "", ip: "", portRange: "" } :
       kind === "tunnels" ? { name: "", inNodeId: "", outNodeId: "", type: "2", protocol: "tls", flowType: "2", flowLimitGb: "0", trafficRatio: "1", speedLimitKbps: "0" } :
@@ -913,19 +920,37 @@ function CreateModal({ kind, nodes, tunnels, xuiInbounds, onClose, onSubmit }: {
     if (canCreate) await onSubmit(kind, values);
   };
   const field = (key: string, label: string, placeholder: string, type = "text", required = true) => <label className="modal-field">{label}<input required={required} value={values[key] || ""} onChange={(event) => update(key, event.target.value)} type={type} placeholder={placeholder} /></label>;
+  const nodeLabel = (node: ApiItem) => (
+    <span className="tunnel-node-label">
+      <span className="tunnel-node-dot" data-online={isOnline(node)} aria-hidden="true" />
+      <span className="sr-only">{isOnline(node) ? "在线" : "离线"} </span>
+      <span className="tunnel-node-name">{node.name || `Node-${node.id}`}</span>
+    </span>
+  );
   const nodeField = (key: "inNodeId" | "outNodeId", label: string, selected?: ApiItem) => (
-    <label className="modal-field">
-      {label}
-      <select required value={selected ? String(selected.id) : ""} onChange={(event) => update(key, event.target.value)}>
-        <option value="" disabled>请选择在线节点</option>
-        {nodes.map((node) => (
-          <option key={node.id} value={node.id} disabled={!isOnline(node)}>
-            {isOnline(node) ? "在线" : "离线"} · {node.name || `Node-${node.id}`}
-          </option>
-        ))}
-      </select>
-      {selected && !isOnline(selected) && <small className="field-help danger-text">所选节点已离线，请重新选择。</small>}
-    </label>
+    <div className="modal-field">
+      <label htmlFor={`tunnel-${key}`}>{label}</label>
+      <Select.Root required value={selected ? String(selected.id) : ""} onValueChange={(value) => update(key, value)}
+        open={openNodeField === key} onOpenChange={(open) => setOpenNodeField(open ? key : null)}>
+        <Select.Trigger id={`tunnel-${key}`} className="tunnel-node-trigger" disabled={!nodes.length}>
+          <Select.Value placeholder={nodes.length ? "请选择节点" : "暂无节点"}>
+            {selected && nodeLabel(selected)}
+          </Select.Value>
+          <Select.Icon asChild><ChevronDown size={14} /></Select.Icon>
+        </Select.Trigger>
+        <Select.Portal>
+          <Select.Content className="tunnel-node-options" position="popper" sideOffset={4}>
+            <Select.Viewport>
+              {nodes.map((node) => (
+                <Select.Item className="tunnel-node-option" key={node.id} value={String(node.id)} disabled={!isOnline(node)} textValue={node.name || `Node-${node.id}`}>
+                  <Select.ItemText>{nodeLabel(node)}</Select.ItemText>
+                </Select.Item>
+              ))}
+            </Select.Viewport>
+          </Select.Content>
+        </Select.Portal>
+      </Select.Root>
+    </div>
   );
   const automaticallyAssignPort = values.autoAssignPort === "true";
   const selectedForwardTunnel = kind === "forwards" ? tunnels.find((tunnel) => String(tunnel.id) === values.tunnelId) : undefined;
@@ -934,14 +959,19 @@ function CreateModal({ kind, nodes, tunnels, xuiInbounds, onClose, onSubmit }: {
   const reverseTunnelSetup = kind === "tunnels" && values.type === "3";
   const localPortLabel = reverseRelay ? "公网映射端口" : "入口端口";
   const relayPortLabel = "中继内部端口";
-  return <Modal title={title} onClose={onClose}><div className="modal-head"><div><span className="eyebrow">NEW CONFIGURATION</span><h3>{title}</h3></div><button className="icon-button" type="button" onClick={onClose} title="关闭"><X size={17} /></button></div><form onSubmit={submit} className="modal-form">
+  const handleEscape = (event: KeyboardEvent) => {
+    if (openNodeField) {
+      event.preventDefault();
+      setOpenNodeField(null);
+    }
+  };
+  return <Modal title={title} onClose={onClose} onEscapeKeyDown={handleEscape}><div className="modal-head"><div><span className="eyebrow">NEW CONFIGURATION</span><h3>{title}</h3></div><button className="icon-button" type="button" onClick={onClose} title="关闭"><X size={17} /></button></div><form onSubmit={submit} className="modal-form">
     {kind === "nodes" && <>{field("name", "节点名称", "例如：HK Relay 01")}{field("serverIp", "节点公网地址（可选）", "例如：203.0.113.10", "text", false)}<small className="field-help">节点需要对外提供转发入口时填写。无公网节点可留空，并作为反向中继的出口节点。</small>{field("ip", "节点内网地址", "可选，例如：192.168.1.10", "text", false)}{field("portRange", "自动分配端口池（可选）", "例如：50000-65535,5000", "text", false)}<small className="field-help">手动创建转发时无需填写。启用“自动分配”或使用中继隧道时需要设置；支持单个端口、连续范围和逗号组合。</small></>}
     {kind === "tunnels" && <>{field("name", "隧道名称", "例如：HK → Tokyo")}
       <div className="modal-columns">
         {nodeField("inNodeId", reverseTunnelSetup ? "公网入口节点" : "入口节点", inNode)}
         {tunnelProtocol && nodeField("outNodeId", reverseTunnelSetup ? "内网 Windows 节点" : "出口节点", outNode)}
       </div>
-      {!nodes.some(isOnline) && <small className="field-help" role="status">当前没有在线节点，节点上线后才能创建隧道。</small>}
       <div className="modal-columns"><label className="modal-field">类型<select value={values.type} onChange={(event) => update("type", event.target.value)}><option value="1">直连出口</option><option value="2">中继隧道</option><option value="3">内网反向中继</option></select><small className="field-help">{reverseTunnelSetup ? "公网入口节点负责监听映射端口；内网 Windows 节点仅向外主动连接，无需公网 IP。" : "入口节点必须公网可达；出口节点可在内网，只需主动连接入口节点。"}</small></label><label className="modal-field">协议<select value={values.protocol} onChange={(event) => update("protocol", event.target.value)} disabled={!tunnelProtocol}><option value="tls">TLS</option><option value="tcp">TCP</option>{tunnelProtocol && <option value="anytls">AnyTLS</option>}</select></label></div><div className="modal-columns"><label className="modal-field">流量记录类型<select value={values.flowType} onChange={(event) => update("flowType", event.target.value)}><option value="1">单向记录（仅入口到目标）</option><option value="2">双向记录（入口与返回合计）</option></select></label>{field("flowLimitGb", "隧道流量上限（GB，0不限）", "0", "number")}</div><div className="modal-columns">{field("trafficRatio", "流量统计倍率", "1", "number")}{field("speedLimitKbps", "转发限速（KB/s，0不限）", "0", "number")}</div>{values.protocol === "anytls" && <label className="modal-field">AnyTLS 密码<div className="modal-input-action"><input required value={values.anyTlsPassword || ""} onChange={(event) => update("anyTlsPassword", event.target.value)} type="password" placeholder="请输入中继加密密码" /><button className="mini-button" type="button" title="生成随机密码" onClick={generateAnyTlsPassword}><RefreshCw size={14} /></button></div></label>}</>}
     {kind === "forwards" && <>{field("name", "服务名称", "例如：Private API")}{<label className="modal-field">关联隧道<select required value={values.tunnelId} onChange={(event) => update("tunnelId", event.target.value)}>{tunnels.map((tunnel) => <option value={tunnel.id} key={tunnel.id}>{tunnel.name || `Tunnel-${tunnel.id}`}</option>)}</select></label>}{xuiInbounds.length > 0 && <label className="modal-field">3x-ui 入站（可选）<select value={values.xuiInboundId || ""} onChange={(event) => update("xuiInboundId", event.target.value)}><option value="">手动填写目标地址</option>{xuiInbounds.filter((inbound) => inbound.enabled).map((inbound) => <option value={inbound.id} key={inbound.id}>{inbound.connectionName} · {inbound.name} · {inbound.remoteAddr}</option>)}</select><small className="field-help">选择后自动使用同步到的入站地址和端口。</small></label>}<label className="modal-field">目标地址<input required value={values.remoteAddr || ""} onChange={(event) => update("remoteAddr", event.target.value)} placeholder="IPv4：10.0.0.5:443；IPv6：[2001:db8::5]:443" /><small className="field-help">选择 3x-ui 入站后会自动填充，也可以手动填写多个目标。</small></label><label className="modal-field">选择策略<select value={values.strategy} onChange={(event) => update("strategy", event.target.value)}><option value="fifo">故障切换：优先第一个目标</option><option value="round">轮询：依次分配目标</option><option value="random">随机：随机选择目标</option><option value="hash">固定来源：同一来源尽量保持同一目标</option></select></label><div className="modal-columns">{automaticallyAssignPort ? <div className="modal-field"><span>{localPortLabel}</span><strong className="form-readonly">自动分配</strong></div> : field("inPort", localPortLabel, "例如：50001", "number")}{field("flow", "流量上限（GB，0不限）", "0", "number")}</div>{requiresRelayPort && !reverseRelay && <label className="modal-field">{relayPortLabel}（可选）<input value={values.outPort || ""} onChange={(event) => update("outPort", event.target.value)} type="number" min="1" max="65535" placeholder="例如：50001" /><small className="field-help">双节点中继留空时会复用手动填写的入口端口。</small></label>}<label className="setting-toggle"><input type="checkbox" checked={automaticallyAssignPort} onChange={(event) => { update("autoAssignPort", String(event.target.checked)); if (event.target.checked) update("inPort", ""); }} /><span><strong>自动分配{reverseRelay ? "公网映射" : "入口"}端口</strong><small>从对应节点的自动分配端口池选择未占用端口。</small></span></label></>}
     <div className="modal-actions"><button className="button button-quiet" type="button" onClick={onClose}>取消</button><button className="button button-primary" type="submit" disabled={!canCreate}><Check size={15} /> 创建配置</button></div>
